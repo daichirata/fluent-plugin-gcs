@@ -556,6 +556,37 @@ class GCSOutputTest < Test::Unit::TestCase
       end
     end
 
+    # Fluentd keeps one time formatter per string given to extract_placeholders,
+    # with no size limit. The string must be the same for all chunks.
+    def test_write_gives_constant_string_to_extract_placeholders
+      conf = config(CONFIG, "object_key_format %{path}%{time_slice}_%{index}_%{hex_random}_%{uuid_flush}.%{file_extension}")
+
+      bucket = mock("bucket")
+      bucket.stubs(:find_file).returns(false)
+      bucket.expects(:upload_file).with(anything, regexp_matches(/\Alog\/20160101_0_\h{4}_\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\.gz\z/), anything)
+      bucket.expects(:upload_file).with(anything, regexp_matches(/\Alog\/20160102_0_\h{4}_\h{8}-\h{4}-\h{4}-\h{4}-\h{12}\.gz\z/), anything)
+      storage = mock("storage")
+      storage.stubs(:bucket).returns(bucket)
+      Google::Cloud::Storage.stubs(:new).returns(storage)
+
+      driver = create_driver(conf)
+      templates = []
+      driver.instance.singleton_class.prepend(Module.new do
+        define_method(:extract_placeholders) do |str, chunk|
+          templates << str
+          super(str, chunk)
+        end
+      end)
+
+      driver.run(default_tag: "test") do
+        driver.feed(event_time("2016-01-01 15:00:00 UTC"), {"a"=>1})
+        driver.feed(event_time("2016-01-02 15:00:00 UTC"), {"a"=>1})
+      end
+
+      assert_equal 2, templates.size
+      assert_equal 1, templates.uniq.size
+    end
+
     def test_write_with_overwrite_true
       conf = config(CONFIG, "object_key_format %{path}%{time_slice}.%{file_extension}", "overwrite true")
 

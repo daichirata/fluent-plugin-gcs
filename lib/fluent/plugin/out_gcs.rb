@@ -180,23 +180,34 @@ module Fluent::Plugin
                    else
                      @time_slice_with_tz.call(metadata.timekey)
                    end
-      tags = {
+      # Values that are the same for every chunk are replaced before
+      # extract_placeholders. Values that change per chunk or per flush are
+      # replaced after it. Fluentd caches one time formatter per string given
+      # to extract_placeholders, and that cache has no size limit, so the
+      # string must not contain a value that changes on each upload.
+      pre_tags = {
         "%{file_extension}" => @object_creator.file_extension,
-        "%{hex_random}" => hex_random(chunk),
         "%{hostname}" => Socket.gethostname,
         "%{path}" => @path,
+      }
+      post_tags = {
+        "%{hex_random}" => hex_random(chunk),
         "%{time_slice}" => time_slice,
       }
+      pre_pattern = Regexp.union(pre_tags.keys)
+      post_pattern = Regexp.union(post_tags.keys + ["%{uuid_flush}", "%{index}"])
+
+      template = @object_key_format.gsub(pre_pattern, pre_tags)
+      template = extract_placeholders(template, chunk)
 
       prev = nil
       i = 0
 
       until i < 0 do # Until overflow
-        tags["%{uuid_flush}"] = SecureRandom.uuid
-        tags["%{index}"] = i
+        post_tags["%{uuid_flush}"] = SecureRandom.uuid
+        post_tags["%{index}"] = i
 
-        path = @object_key_format.gsub(Regexp.union(tags.keys), tags)
-        path = extract_placeholders(path, chunk)
+        path = template.gsub(post_pattern, post_tags)
         return path unless check_object_exists(path)
 
         if path == prev
